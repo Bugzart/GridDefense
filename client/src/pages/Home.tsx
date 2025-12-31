@@ -5,7 +5,7 @@ import { Shield, Skull, Zap, Crosshair, AlertTriangle } from "lucide-react";
 const GRID_SIZE = 8;
 const BASE_MOVE_INTERVAL = 800;
 const BASE_SPAWN_INTERVAL = 2000;
-const REPLICATION_INTERVAL = 5000; // Replicators clone every 5s
+const REPLICATION_INTERVAL = 4000; // Replicators clone every 4s (faster now)
 
 // Cyber/Tech symbols for enemies
 const ENEMY_SYMBOLS = ["⌘", "⌥", "⎋", "⚡", "★", "●", "◉", "◈", "◆", "❖", "▲", "▼", "✚", "✖", "⚑"];
@@ -27,7 +27,7 @@ interface Enemy {
   pos: Position;
   symbol: string;
   color: string;
-  type: 'normal' | 'replicator';
+  type: 'normal' | 'replicator' | 'splitter'; // Added splitter variant logic
   hp: number;
   lastReplication?: number;
 }
@@ -56,13 +56,14 @@ export default function Home() {
   }, []);
 
   // Calculate difficulty params based on score
-  const currentSpawnInterval = Math.max(400, BASE_SPAWN_INTERVAL - (score * 10));
-  const currentMoveInterval = Math.max(300, BASE_MOVE_INTERVAL - (score * 2));
-  const replicatorChance = Math.min(0.3, score * 0.002); // Max 30% chance
+  // Ramp is steeper now
+  const currentSpawnInterval = Math.max(300, BASE_SPAWN_INTERVAL - (score * 15));
+  const currentMoveInterval = Math.max(250, BASE_MOVE_INTERVAL - (score * 3));
+  const replicatorChance = Math.min(0.5, score * 0.005); // Max 50% chance
 
-  // Update level based on intervals
+  // Update level based on score thresholds
   useEffect(() => {
-    const newLevel = 1 + Math.floor(score / 100);
+    const newLevel = 1 + Math.floor(score / 150);
     if (newLevel !== level) setLevel(newLevel);
   }, [score, level]);
 
@@ -115,7 +116,6 @@ export default function Home() {
         if (prev.some(e => e.pos.x === x && e.pos.y === y)) return prev;
 
         const isReplicator = Math.random() < replicatorChance;
-        const type = isReplicator ? 'replicator' : 'normal';
         
         return [
           ...prev,
@@ -124,7 +124,7 @@ export default function Home() {
             pos: { x, y },
             symbol: isReplicator ? "☣" : ENEMY_SYMBOLS[Math.floor(Math.random() * ENEMY_SYMBOLS.length)],
             color: isReplicator ? "var(--color-neon-pink)" : COLORS[Math.floor(Math.random() * COLORS.length)],
-            type,
+            type: isReplicator ? 'replicator' : 'normal',
             hp: isReplicator ? 2 : 1, // Replicators take 2 hits
             lastReplication: Date.now(),
           },
@@ -220,15 +220,42 @@ export default function Home() {
     if (gameOver) return;
     
     setEnemies(prev => {
-      const target = prev.find(e => e.id === id);
-      if (!target) return prev;
+      const targetIndex = prev.findIndex(e => e.id === id);
+      if (targetIndex === -1) return prev;
+      
+      const target = prev[targetIndex];
+      let newEnemies = [...prev];
 
-      if (target.hp > 1) {
-        // Damage it
-        return prev.map(e => e.id === id ? { ...e, hp: e.hp - 1, color: "var(--color-neon-yellow)" } : e);
+      if (target.type === 'replicator' && target.hp > 1) {
+        // SPLIT MECHANIC: Spawn a clone nearby when hit
+        const dirs = [[0,1], [0,-1], [1,0], [-1,0]];
+        const emptyDirs = dirs.filter(([dx, dy]) => {
+          const nx = target.pos.x + dx;
+          const ny = target.pos.y + dy;
+          return nx >= 0 && nx < GRID_SIZE && ny >= 0 && ny < GRID_SIZE &&
+                 !(nx === playerPos.x && ny === playerPos.y) &&
+                 !prev.some(e => e.pos.x === nx && e.pos.y === ny);
+        });
+
+        if (emptyDirs.length > 0) {
+          const [dx, dy] = emptyDirs[Math.floor(Math.random() * emptyDirs.length)];
+          newEnemies.push({
+            id: Math.random().toString(36).substr(2, 9),
+            pos: { x: target.pos.x + dx, y: target.pos.y + dy },
+            symbol: "☣",
+            color: "var(--color-neon-yellow)", // Changed color to indicate weakened state
+            type: 'replicator',
+            hp: 1,
+            lastReplication: Date.now(),
+          });
+        }
+        
+        // Damage the original
+        newEnemies[targetIndex] = { ...target, hp: target.hp - 1, color: "var(--color-neon-yellow)" };
+        return newEnemies;
       } else {
-        // Destroy it
-        setScore(s => s + (target.type === 'replicator' ? 20 : 10));
+        // Destroy
+        setScore(s => s + (target.type === 'replicator' ? 25 : 10));
         return prev.filter(e => e.id !== id);
       }
     });
@@ -382,7 +409,7 @@ export default function Home() {
           <span>[CLICK] PURGE</span>
         </div>
         <div className="text-[10px] text-red-400/50 font-mono uppercase">
-          WARNING: Bio-replicators (☣) detected
+          WARNING: Bio-replicators (☣) will SPLIT when purged
         </div>
       </div>
     </div>
