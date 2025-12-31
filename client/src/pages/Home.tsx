@@ -39,11 +39,17 @@ export default function Home() {
   const [score, setScore] = useState(0);
   const [level, setLevel] = useState(1);
   const gridRef = useRef<HTMLDivElement>(null);
+  const playerPosRef = useRef<Position>({ x: 3, y: 3 });
   
   // Joystick State
   const [joystickActive, setJoystickActive] = useState(false);
   const [joystickPos, setJoystickPos] = useState({ x: 0, y: 0 });
   const joystickRef = useRef<HTMLDivElement>(null);
+  
+  // Keep playerPos ref in sync with state
+  useEffect(() => {
+    playerPosRef.current = playerPos;
+  }, [playerPos]);
 
   // Focus grid for keyboard events
   useEffect(() => {
@@ -156,7 +162,8 @@ export default function Home() {
           case 3: x = 0; y = Math.floor(Math.random() * GRID_SIZE); break;
         }
 
-        if (x === playerPos.x && y === playerPos.y) return prev;
+        const currentPlayer = playerPosRef.current;
+        if (x === currentPlayer.x && y === currentPlayer.y) return prev;
         if (prev.some(e => e.pos.x === x && e.pos.y === y)) return prev;
 
         const isReplicator = Math.random() < replicatorChance;
@@ -177,7 +184,7 @@ export default function Home() {
     }, currentSpawnInterval);
 
     return () => clearInterval(spawnTimer);
-  }, [gameOver, playerPos, currentSpawnInterval, replicatorChance]);
+  }, [gameOver, currentSpawnInterval, replicatorChance]);
 
   // Move Enemies & Replicate
   useEffect(() => {
@@ -198,8 +205,9 @@ export default function Home() {
              const emptyDirs = dirs.filter(([dx, dy]) => {
                const nx = enemy.pos.x + dx;
                const ny = enemy.pos.y + dy;
+               const currentPlayer = playerPosRef.current;
                return nx >= 0 && nx < GRID_SIZE && ny >= 0 && ny < GRID_SIZE &&
-                      !(nx === playerPos.x && ny === playerPos.y) &&
+                      !(nx === currentPlayer.x && ny === currentPlayer.y) &&
                       !prevEnemies.some(e => e.pos.x === nx && e.pos.y === ny);
              });
 
@@ -220,13 +228,14 @@ export default function Home() {
 
           let dx = 0;
           let dy = 0;
+          const currentPlayer = playerPosRef.current;
 
-          if (Math.abs(enemy.pos.x - playerPos.x) > Math.abs(enemy.pos.y - playerPos.y)) {
-             if (enemy.pos.x < playerPos.x) dx = 1;
-             else if (enemy.pos.x > playerPos.x) dx = -1;
+          if (Math.abs(enemy.pos.x - currentPlayer.x) > Math.abs(enemy.pos.y - currentPlayer.y)) {
+             if (enemy.pos.x < currentPlayer.x) dx = 1;
+             else if (enemy.pos.x > currentPlayer.x) dx = -1;
           } else {
-             if (enemy.pos.y < playerPos.y) dy = 1;
-             else if (enemy.pos.y > playerPos.y) dy = -1;
+             if (enemy.pos.y < currentPlayer.y) dy = 1;
+             else if (enemy.pos.y > currentPlayer.y) dy = -1;
           }
 
           const newX = enemy.pos.x + dx;
@@ -237,7 +246,8 @@ export default function Home() {
           );
 
           if (!isBlocked) {
-            if (newX === playerPos.x && newY === playerPos.y) {
+            const currentPlayer = playerPosRef.current;
+            if (newX === currentPlayer.x && newY === currentPlayer.y) {
               isGameOver = true;
             }
             newEnemies[index] = { ...enemy, pos: { x: newX, y: newY } };
@@ -253,7 +263,7 @@ export default function Home() {
     }, currentMoveInterval);
 
     return () => clearInterval(moveTimer);
-  }, [gameOver, playerPos, currentMoveInterval]);
+  }, [gameOver, currentMoveInterval]);
 
   const removeEnemy = (id: string) => {
     if (gameOver) return;
@@ -270,8 +280,9 @@ export default function Home() {
         const emptyDirs = dirs.filter(([dx, dy]) => {
           const nx = target.pos.x + dx;
           const ny = target.pos.y + dy;
+          const currentPlayer = playerPosRef.current;
           return nx >= 0 && nx < GRID_SIZE && ny >= 0 && ny < GRID_SIZE &&
-                 !(nx === playerPos.x && ny === playerPos.y) &&
+                 !(nx === currentPlayer.x && ny === currentPlayer.y) &&
                  !prev.some(e => e.pos.x === nx && e.pos.y === ny);
         });
 
