@@ -68,10 +68,10 @@ export default function Home() {
     setJoystickPos({ x: 0, y: 0 });
   }, []);
 
-  // Calculate difficulty params based on score
-  const currentSpawnInterval = Math.max(300, BASE_SPAWN_INTERVAL - (score * 15));
-  const currentMoveInterval = Math.max(250, BASE_MOVE_INTERVAL - (score * 3));
-  const replicatorChance = Math.min(0.5, score * 0.005);
+  // Calculate difficulty params based on score - gradual wave progression
+  const currentSpawnInterval = Math.max(600, BASE_SPAWN_INTERVAL - (score * 2));
+  const currentMoveInterval = Math.max(450, BASE_MOVE_INTERVAL - (score * 0.5));
+  const replicatorChance = Math.min(0.35, score * 0.0008); // Much slower ramping
 
   // Update level based on score thresholds
   useEffect(() => {
