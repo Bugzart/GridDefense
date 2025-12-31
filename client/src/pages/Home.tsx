@@ -3,8 +3,9 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Shield, Skull, Zap, Crosshair, AlertTriangle } from "lucide-react";
 
 const GRID_SIZE = 8;
-const MOVE_INTERVAL = 800; // Enemies move every 800ms
-const SPAWN_INTERVAL = 2000; // Enemies spawn every 2000ms
+const BASE_MOVE_INTERVAL = 800;
+const BASE_SPAWN_INTERVAL = 2000;
+const REPLICATION_INTERVAL = 5000; // Replicators clone every 5s
 
 // Cyber/Tech symbols for enemies
 const ENEMY_SYMBOLS = ["⌘", "⌥", "⎋", "⚡", "★", "●", "◉", "◈", "◆", "❖", "▲", "▼", "✚", "✖", "⚑"];
@@ -26,6 +27,9 @@ interface Enemy {
   pos: Position;
   symbol: string;
   color: string;
+  type: 'normal' | 'replicator';
+  hp: number;
+  lastReplication?: number;
 }
 
 export default function Home() {
@@ -33,6 +37,7 @@ export default function Home() {
   const [enemies, setEnemies] = useState<Enemy[]>([]);
   const [gameOver, setGameOver] = useState(false);
   const [score, setScore] = useState(0);
+  const [level, setLevel] = useState(1);
   const gridRef = useRef<HTMLDivElement>(null);
 
   // Focus grid for keyboard events
@@ -47,7 +52,19 @@ export default function Home() {
     setEnemies([]);
     setGameOver(false);
     setScore(0);
+    setLevel(1);
   }, []);
+
+  // Calculate difficulty params based on score
+  const currentSpawnInterval = Math.max(400, BASE_SPAWN_INTERVAL - (score * 10));
+  const currentMoveInterval = Math.max(300, BASE_MOVE_INTERVAL - (score * 2));
+  const replicatorChance = Math.min(0.3, score * 0.002); // Max 30% chance
+
+  // Update level based on intervals
+  useEffect(() => {
+    const newLevel = 1 + Math.floor(score / 100);
+    if (newLevel !== level) setLevel(newLevel);
+  }, [score, level]);
 
   // Player Movement
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
@@ -93,88 +110,133 @@ export default function Home() {
           case 3: x = 0; y = Math.floor(Math.random() * GRID_SIZE); break;
         }
 
-        // Don't spawn on player (unlikely but possible if player is at edge)
+        // Don't spawn on player or existing enemy
         if (x === playerPos.x && y === playerPos.y) return prev;
+        if (prev.some(e => e.pos.x === x && e.pos.y === y)) return prev;
 
+        const isReplicator = Math.random() < replicatorChance;
+        const type = isReplicator ? 'replicator' : 'normal';
+        
         return [
           ...prev,
           {
             id: Math.random().toString(36).substr(2, 9),
             pos: { x, y },
-            symbol: ENEMY_SYMBOLS[Math.floor(Math.random() * ENEMY_SYMBOLS.length)],
-            color: COLORS[Math.floor(Math.random() * COLORS.length)],
+            symbol: isReplicator ? "☣" : ENEMY_SYMBOLS[Math.floor(Math.random() * ENEMY_SYMBOLS.length)],
+            color: isReplicator ? "var(--color-neon-pink)" : COLORS[Math.floor(Math.random() * COLORS.length)],
+            type,
+            hp: isReplicator ? 2 : 1, // Replicators take 2 hits
+            lastReplication: Date.now(),
           },
         ];
       });
-    }, SPAWN_INTERVAL);
+    }, currentSpawnInterval);
 
     return () => clearInterval(spawnTimer);
-  }, [gameOver, playerPos]);
+  }, [gameOver, playerPos, currentSpawnInterval, replicatorChance]);
 
-  // Move Enemies
+  // Move Enemies & Replicate
   useEffect(() => {
     if (gameOver) return;
 
     const moveTimer = setInterval(() => {
       setEnemies((prevEnemies) => {
         let isGameOver = false;
+        const now = Date.now();
+        const newEnemies = [...prevEnemies];
+        const spawnedReplicants: Enemy[] = [];
 
-        const newEnemies = prevEnemies.map((enemy) => {
-          // Simple pathfinding towards player
+        // 1. Movement Phase
+        newEnemies.forEach((enemy, index) => {
+          if (isGameOver) return;
+
+          // Replicator Logic: Try to replicate if interval passed
+          if (enemy.type === 'replicator' && now - (enemy.lastReplication || 0) > REPLICATION_INTERVAL) {
+             // Try to find empty adjacent spot
+             const dirs = [[0,1], [0,-1], [1,0], [-1,0]];
+             const emptyDirs = dirs.filter(([dx, dy]) => {
+               const nx = enemy.pos.x + dx;
+               const ny = enemy.pos.y + dy;
+               return nx >= 0 && nx < GRID_SIZE && ny >= 0 && ny < GRID_SIZE &&
+                      !(nx === playerPos.x && ny === playerPos.y) &&
+                      !prevEnemies.some(e => e.pos.x === nx && e.pos.y === ny);
+             });
+
+             if (emptyDirs.length > 0) {
+               const [dx, dy] = emptyDirs[Math.floor(Math.random() * emptyDirs.length)];
+               spawnedReplicants.push({
+                 id: Math.random().toString(36).substr(2, 9),
+                 pos: { x: enemy.pos.x + dx, y: enemy.pos.y + dy },
+                 symbol: "☣",
+                 color: "var(--color-neon-pink)",
+                 type: 'replicator',
+                 hp: 1, // Clones are weaker
+                 lastReplication: now,
+               });
+               newEnemies[index].lastReplication = now; // Reset timer
+             }
+          }
+
+          // Movement Logic
           let dx = 0;
           let dy = 0;
 
-          if (enemy.pos.x < playerPos.x) dx = 1;
-          else if (enemy.pos.x > playerPos.x) dx = -1;
-
-          if (enemy.pos.y < playerPos.y) dy = 1;
-          else if (enemy.pos.y > playerPos.y) dy = -1;
-
-          // Move along the axis with the greater distance, or random if equal?
-          // Let's just move diagonally or straight. Diagonal movement is faster.
-          // Manhattan movement (one axis at a time) might be cleaner for grid.
-          // Let's prioritize the larger distance axis to avoid zig-zags looking weird.
-          
           if (Math.abs(enemy.pos.x - playerPos.x) > Math.abs(enemy.pos.y - playerPos.y)) {
-             dy = 0; // Move horizontal only
+             if (enemy.pos.x < playerPos.x) dx = 1;
+             else if (enemy.pos.x > playerPos.x) dx = -1;
           } else {
-             dx = 0; // Move vertical only
+             if (enemy.pos.y < playerPos.y) dy = 1;
+             else if (enemy.pos.y > playerPos.y) dy = -1;
           }
-          
-          // If perfectly diagonal, move randomly one axis? or both?
-          // If we allow diagonal movement, just keep both dx/dy.
-          // Grid usually implies N/S/E/W movement. Let's stick to Manhattan.
 
           const newX = enemy.pos.x + dx;
           const newY = enemy.pos.y + dy;
 
-          if (newX === playerPos.x && newY === playerPos.y) {
-            isGameOver = true;
-          }
+          // Check for collision with OTHER enemies to prevent stacking
+          const isBlocked = prevEnemies.some((other, otherIdx) => 
+            index !== otherIdx && other.pos.x === newX && other.pos.y === newY
+          );
 
-          return { ...enemy, pos: { x: newX, y: newY } };
+          if (!isBlocked) {
+            if (newX === playerPos.x && newY === playerPos.y) {
+              isGameOver = true;
+            }
+            newEnemies[index] = { ...enemy, pos: { x: newX, y: newY } };
+          }
         });
 
         if (isGameOver) {
           setGameOver(true);
         }
 
-        return newEnemies;
+        return [...newEnemies, ...spawnedReplicants];
       });
-    }, MOVE_INTERVAL);
+    }, currentMoveInterval);
 
     return () => clearInterval(moveTimer);
-  }, [gameOver, playerPos]);
+  }, [gameOver, playerPos, currentMoveInterval]);
 
   const removeEnemy = (id: string) => {
     if (gameOver) return;
-    setEnemies(prev => prev.filter(e => e.id !== id));
-    setScore(s => s + 10);
+    
+    setEnemies(prev => {
+      const target = prev.find(e => e.id === id);
+      if (!target) return prev;
+
+      if (target.hp > 1) {
+        // Damage it
+        return prev.map(e => e.id === id ? { ...e, hp: e.hp - 1, color: "var(--color-neon-yellow)" } : e);
+      } else {
+        // Destroy it
+        setScore(s => s + (target.type === 'replicator' ? 20 : 10));
+        return prev.filter(e => e.id !== id);
+      }
+    });
   };
 
   return (
     <div 
-      className="min-h-screen w-full flex flex-col items-center justify-center p-4 relative outline-none"
+      className="min-h-screen w-full flex flex-col items-center justify-center p-4 relative outline-none select-none"
       onKeyDown={handleKeyDown}
       tabIndex={0}
       ref={gridRef}
@@ -185,8 +247,17 @@ export default function Home() {
         <div className="opacity-50 text-xs tracking-[0.2em] uppercase">
           Defense Protocol Active
         </div>
-        <div className="text-xl font-bold font-mono text-white/80">
-          SCORE: {score.toString().padStart(6, '0')}
+        <div className="flex gap-8 items-end">
+          <div className="text-center">
+            <div className="text-[10px] text-white/40 uppercase tracking-wider mb-1">Level</div>
+            <div className="text-xl font-bold font-mono text-white/80">{level}</div>
+          </div>
+          <div className="text-center">
+            <div className="text-[10px] text-white/40 uppercase tracking-wider mb-1">Score</div>
+            <div className="text-4xl font-bold font-mono text-white glow-text">
+              {score.toString().padStart(6, '0')}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -205,7 +276,7 @@ export default function Home() {
           return (
             <div 
               key={`cell-${i}`} 
-              className="relative w-10 h-10 sm:w-12 sm:h-12 md:w-16 md:h-16 bg-zinc-900/80 rounded-sm border border-white/5 flex items-center justify-center overflow-hidden cursor-pointer hover:bg-white/5 transition-colors"
+              className={`relative w-10 h-10 sm:w-12 sm:h-12 md:w-16 md:h-16 bg-zinc-900/80 rounded-sm border border-white/5 flex items-center justify-center overflow-hidden transition-colors ${enemy ? 'cursor-pointer hover:bg-white/10' : ''}`}
               onClick={() => enemy && removeEnemy(enemy.id)}
               data-testid={`cell-${x}-${y}`}
             >
@@ -214,9 +285,7 @@ export default function Home() {
                 {isPlayer && (
                   <motion.div
                     layoutId="player"
-                    initial={{ scale: 0 }}
-                    animate={{ scale: 1 }}
-                    exit={{ scale: 0 }}
+                    transition={{ type: "spring", stiffness: 500, damping: 30 }}
                     className="text-white z-20"
                   >
                     <Shield className="w-6 h-6 sm:w-8 sm:h-8 fill-current text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.8)]" />
@@ -228,11 +297,19 @@ export default function Home() {
               <AnimatePresence>
                 {enemy && !isPlayer && (
                   <motion.div
+                    key={enemy.id}
                     layoutId={enemy.id}
                     initial={{ opacity: 0, scale: 0.5 }}
-                    animate={{ opacity: 1, scale: 1 }}
+                    animate={{ 
+                      opacity: 1, 
+                      scale: enemy.type === 'replicator' ? [1, 1.1, 1] : 1, // Pulse effect for replicators
+                      filter: enemy.hp < 2 && enemy.type === 'replicator' ? 'brightness(2)' : 'none'
+                    }}
                     exit={{ opacity: 0, scale: 0 }}
-                    transition={{ type: "spring", stiffness: 300, damping: 25 }}
+                    transition={{ 
+                      scale: { repeat: Infinity, duration: 1 },
+                      layout: { type: "spring", stiffness: 300, damping: 25 }
+                    }}
                     className="absolute inset-0 flex items-center justify-center z-10"
                     style={{ color: enemy.color }}
                   >
@@ -240,6 +317,13 @@ export default function Home() {
                       {enemy.symbol}
                     </span>
                     <div className="absolute inset-0 bg-current opacity-20 blur-lg" />
+                    
+                    {/* Health Indicator for tough enemies */}
+                    {enemy.hp > 1 && (
+                       <div className="absolute -bottom-1 w-full h-1 bg-white/20">
+                         <div className="h-full bg-current w-full" />
+                       </div>
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -258,27 +342,33 @@ export default function Home() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center rounded-xl border border-red-500/30"
+              className="absolute inset-0 z-50 bg-black/90 backdrop-blur-md flex flex-col items-center justify-center rounded-xl border border-red-500/30"
             >
               <motion.div 
                 initial={{ scale: 0.8, y: 20 }}
                 animate={{ scale: 1, y: 0 }}
-                className="text-center p-6"
+                className="text-center p-6 w-full max-w-sm"
               >
                 <div className="text-red-500 text-4xl mb-2 font-bold tracking-widest uppercase glow-text flex items-center justify-center gap-3">
-                  <Skull className="w-8 h-8" /> System Failure
+                  <Skull className="w-8 h-8" /> Terminated
                 </div>
-                <div className="text-white/60 font-mono mb-6">
-                  Unauthorized Access Detected at Core
+                
+                <div className="grid grid-cols-2 gap-4 my-8 text-left bg-white/5 p-4 rounded border border-white/10">
+                  <div>
+                    <div className="text-[10px] text-white/40 uppercase tracking-wider">Level Reached</div>
+                    <div className="text-xl font-mono text-white">{level}</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[10px] text-white/40 uppercase tracking-wider">Final Score</div>
+                    <div className="text-xl font-mono text-white">{score}</div>
+                  </div>
                 </div>
-                <div className="text-2xl font-mono text-white mb-8">
-                  FINAL SCORE: {score}
-                </div>
+
                 <button
                   onClick={resetGame}
-                  className="px-6 py-2 bg-red-500/20 hover:bg-red-500/40 border border-red-500 text-red-100 rounded font-mono uppercase tracking-widest transition-all hover:glow-box"
+                  className="w-full px-6 py-3 bg-red-500 hover:bg-red-600 text-white font-bold rounded font-mono uppercase tracking-widest transition-all shadow-[0_0_20px_rgba(239,68,68,0.4)] hover:shadow-[0_0_30px_rgba(239,68,68,0.6)]"
                 >
-                  Reboot System
+                  System Reboot
                 </button>
               </motion.div>
             </motion.div>
@@ -286,9 +376,14 @@ export default function Home() {
         </AnimatePresence>
       </div>
       
-      <div className="absolute bottom-8 text-[10px] text-white/30 font-mono flex gap-4">
-        <span>[WASD] MOVE</span>
-        <span>[CLICK] PURGE</span>
+      <div className="absolute bottom-8 flex flex-col items-center gap-2">
+        <div className="text-[10px] text-white/30 font-mono flex gap-4">
+          <span>[WASD] MOVE</span>
+          <span>[CLICK] PURGE</span>
+        </div>
+        <div className="text-[10px] text-red-400/50 font-mono uppercase">
+          WARNING: Bio-replicators (☣) detected
+        </div>
       </div>
     </div>
   );
