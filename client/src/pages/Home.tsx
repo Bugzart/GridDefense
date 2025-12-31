@@ -5,7 +5,7 @@ import { Shield, Skull, Zap, Crosshair, AlertTriangle } from "lucide-react";
 const GRID_SIZE = 8;
 const BASE_MOVE_INTERVAL = 800;
 const BASE_SPAWN_INTERVAL = 2000;
-const REPLICATION_INTERVAL = 4000; // Replicators clone every 4s (faster now)
+const REPLICATION_INTERVAL = 4000; // Replicators clone every 4s
 
 // Cyber/Tech symbols for enemies
 const ENEMY_SYMBOLS = ["⌘", "⌥", "⎋", "⚡", "★", "●", "◉", "◈", "◆", "❖", "▲", "▼", "✚", "✖", "⚑"];
@@ -27,7 +27,7 @@ interface Enemy {
   pos: Position;
   symbol: string;
   color: string;
-  type: 'normal' | 'replicator' | 'splitter'; // Added splitter variant logic
+  type: 'normal' | 'replicator' | 'splitter';
   hp: number;
   lastReplication?: number;
 }
@@ -39,6 +39,11 @@ export default function Home() {
   const [score, setScore] = useState(0);
   const [level, setLevel] = useState(1);
   const gridRef = useRef<HTMLDivElement>(null);
+  
+  // Joystick State
+  const [joystickActive, setJoystickActive] = useState(false);
+  const [joystickPos, setJoystickPos] = useState({ x: 0, y: 0 });
+  const joystickRef = useRef<HTMLDivElement>(null);
 
   // Focus grid for keyboard events
   useEffect(() => {
@@ -53,13 +58,14 @@ export default function Home() {
     setGameOver(false);
     setScore(0);
     setLevel(1);
+    setJoystickActive(false);
+    setJoystickPos({ x: 0, y: 0 });
   }, []);
 
   // Calculate difficulty params based on score
-  // Ramp is steeper now
   const currentSpawnInterval = Math.max(300, BASE_SPAWN_INTERVAL - (score * 15));
   const currentMoveInterval = Math.max(250, BASE_MOVE_INTERVAL - (score * 3));
-  const replicatorChance = Math.min(0.5, score * 0.005); // Max 50% chance
+  const replicatorChance = Math.min(0.5, score * 0.005);
 
   // Update level based on score thresholds
   useEffect(() => {
@@ -67,21 +73,16 @@ export default function Home() {
     if (newLevel !== level) setLevel(newLevel);
   }, [score, level]);
 
-  // Player Movement
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (gameOver) {
-      if (e.key === "Enter" || e.key === " ") resetGame();
-      return;
-    }
+  // Core Movement Logic
+  const movePlayer = useCallback((dx: number, dy: number) => {
+    if (gameOver) return;
 
     setPlayerPos((prev) => {
-      let newX = prev.x;
-      let newY = prev.y;
+      const newX = Math.max(0, Math.min(GRID_SIZE - 1, prev.x + dx));
+      const newY = Math.max(0, Math.min(GRID_SIZE - 1, prev.y + dy));
 
-      if (e.key === "ArrowUp" || e.key === "w") newY = Math.max(0, prev.y - 1);
-      if (e.key === "ArrowDown" || e.key === "s") newY = Math.min(GRID_SIZE - 1, prev.y + 1);
-      if (e.key === "ArrowLeft" || e.key === "a") newX = Math.max(0, prev.x - 1);
-      if (e.key === "ArrowRight" || e.key === "d") newX = Math.min(GRID_SIZE - 1, prev.x + 1);
+      // Don't waste updates if no movement
+      if (newX === prev.x && newY === prev.y) return prev;
 
       // Check collision with enemies immediately on move
       const collision = enemies.some(enemy => enemy.pos.x === newX && enemy.pos.y === newY);
@@ -92,7 +93,52 @@ export default function Home() {
 
       return { x: newX, y: newY };
     });
-  }, [gameOver, enemies, resetGame]);
+  }, [gameOver, enemies]);
+
+  // Player Movement (Keyboard)
+  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (gameOver) {
+      if (e.key === "Enter" || e.key === " ") resetGame();
+      return;
+    }
+
+    if (e.key === "ArrowUp" || e.key === "w") movePlayer(0, -1);
+    if (e.key === "ArrowDown" || e.key === "s") movePlayer(0, 1);
+    if (e.key === "ArrowLeft" || e.key === "a") movePlayer(-1, 0);
+    if (e.key === "ArrowRight" || e.key === "d") movePlayer(1, 0);
+  }, [gameOver, resetGame, movePlayer]);
+
+  // Joystick Input Loop
+  useEffect(() => {
+    if (!joystickActive || gameOver) return;
+
+    const interval = setInterval(() => {
+      // Determine direction from joystick position
+      // Threshold to prevent jitter
+      const threshold = 20;
+      let dx = 0;
+      let dy = 0;
+
+      if (joystickPos.y < -threshold) dy = -1;
+      else if (joystickPos.y > threshold) dy = 1;
+      
+      if (joystickPos.x < -threshold) dx = -1;
+      else if (joystickPos.x > threshold) dx = 1;
+
+      // Prioritize primary axis if diagonal to prevent diagonal jumping (grid movement)
+      if (dx !== 0 && dy !== 0) {
+        if (Math.abs(joystickPos.x) > Math.abs(joystickPos.y)) dy = 0;
+        else dx = 0;
+      }
+
+      if (dx !== 0 || dy !== 0) {
+        movePlayer(dx, dy);
+      }
+    }, 200); // Move every 200ms while holding
+
+    return () => clearInterval(interval);
+  }, [joystickActive, joystickPos, gameOver, movePlayer]);
+
 
   // Spawn Enemies
   useEffect(() => {
@@ -100,8 +146,7 @@ export default function Home() {
 
     const spawnTimer = setInterval(() => {
       setEnemies((prev) => {
-        // Pick a random edge
-        const edge = Math.floor(Math.random() * 4); // 0: top, 1: right, 2: bottom, 3: left
+        const edge = Math.floor(Math.random() * 4);
         let x = 0, y = 0;
 
         switch (edge) {
@@ -111,7 +156,6 @@ export default function Home() {
           case 3: x = 0; y = Math.floor(Math.random() * GRID_SIZE); break;
         }
 
-        // Don't spawn on player or existing enemy
         if (x === playerPos.x && y === playerPos.y) return prev;
         if (prev.some(e => e.pos.x === x && e.pos.y === y)) return prev;
 
@@ -125,7 +169,7 @@ export default function Home() {
             symbol: isReplicator ? "☣" : ENEMY_SYMBOLS[Math.floor(Math.random() * ENEMY_SYMBOLS.length)],
             color: isReplicator ? "var(--color-neon-pink)" : COLORS[Math.floor(Math.random() * COLORS.length)],
             type: isReplicator ? 'replicator' : 'normal',
-            hp: isReplicator ? 2 : 1, // Replicators take 2 hits
+            hp: isReplicator ? 2 : 1,
             lastReplication: Date.now(),
           },
         ];
@@ -146,13 +190,10 @@ export default function Home() {
         const newEnemies = [...prevEnemies];
         const spawnedReplicants: Enemy[] = [];
 
-        // 1. Movement Phase
         newEnemies.forEach((enemy, index) => {
           if (isGameOver) return;
 
-          // Replicator Logic: Try to replicate if interval passed
           if (enemy.type === 'replicator' && now - (enemy.lastReplication || 0) > REPLICATION_INTERVAL) {
-             // Try to find empty adjacent spot
              const dirs = [[0,1], [0,-1], [1,0], [-1,0]];
              const emptyDirs = dirs.filter(([dx, dy]) => {
                const nx = enemy.pos.x + dx;
@@ -170,14 +211,13 @@ export default function Home() {
                  symbol: "☣",
                  color: "var(--color-neon-pink)",
                  type: 'replicator',
-                 hp: 1, // Clones are weaker
+                 hp: 1,
                  lastReplication: now,
                });
-               newEnemies[index].lastReplication = now; // Reset timer
+               newEnemies[index].lastReplication = now;
              }
           }
 
-          // Movement Logic
           let dx = 0;
           let dy = 0;
 
@@ -192,7 +232,6 @@ export default function Home() {
           const newX = enemy.pos.x + dx;
           const newY = enemy.pos.y + dy;
 
-          // Check for collision with OTHER enemies to prevent stacking
           const isBlocked = prevEnemies.some((other, otherIdx) => 
             index !== otherIdx && other.pos.x === newX && other.pos.y === newY
           );
@@ -227,7 +266,6 @@ export default function Home() {
       let newEnemies = [...prev];
 
       if (target.type === 'replicator' && target.hp > 1) {
-        // SPLIT MECHANIC: Spawn a clone nearby when hit
         const dirs = [[0,1], [0,-1], [1,0], [-1,0]];
         const emptyDirs = dirs.filter(([dx, dy]) => {
           const nx = target.pos.x + dx;
@@ -243,34 +281,81 @@ export default function Home() {
             id: Math.random().toString(36).substr(2, 9),
             pos: { x: target.pos.x + dx, y: target.pos.y + dy },
             symbol: "☣",
-            color: "var(--color-neon-yellow)", // Changed color to indicate weakened state
+            color: "var(--color-neon-yellow)",
             type: 'replicator',
             hp: 1,
             lastReplication: Date.now(),
           });
         }
         
-        // Damage the original
         newEnemies[targetIndex] = { ...target, hp: target.hp - 1, color: "var(--color-neon-yellow)" };
         return newEnemies;
       } else {
-        // Destroy
         setScore(s => s + (target.type === 'replicator' ? 25 : 10));
         return prev.filter(e => e.id !== id);
       }
     });
   };
 
+  // Joystick Event Handlers
+  const handleTouchStart = (e: React.TouchEvent | React.MouseEvent) => {
+    setJoystickActive(true);
+    // Initial position is 0,0 relative to center
+  };
+
+  const handleTouchMove = (e: React.TouchEvent | React.MouseEvent) => {
+    if (!joystickActive || !joystickRef.current) return;
+
+    // Get touch coordinates (or mouse)
+    let clientX, clientY;
+    if ('touches' in e) {
+       clientX = e.touches[0].clientX;
+       clientY = e.touches[0].clientY;
+    } else {
+       clientX = (e as React.MouseEvent).clientX;
+       clientY = (e as React.MouseEvent).clientY;
+    }
+
+    const rect = joystickRef.current.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+
+    const maxRadius = rect.width / 2 - 20; // 20px padding/thumb radius
+    
+    let deltaX = clientX - centerX;
+    let deltaY = clientY - centerY;
+
+    // Constrain to radius
+    const distance = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
+    if (distance > maxRadius) {
+      const angle = Math.atan2(deltaY, deltaX);
+      deltaX = Math.cos(angle) * maxRadius;
+      deltaY = Math.sin(angle) * maxRadius;
+    }
+
+    setJoystickPos({ x: deltaX, y: deltaY });
+  };
+
+  const handleTouchEnd = () => {
+    setJoystickActive(false);
+    setJoystickPos({ x: 0, y: 0 });
+  };
+
   return (
     <div 
-      className="min-h-screen w-full flex flex-col items-center justify-center p-4 relative outline-none select-none"
+      className="min-h-screen w-full flex flex-col items-center justify-center p-4 relative outline-none select-none overflow-hidden touch-none"
       onKeyDown={handleKeyDown}
       tabIndex={0}
       ref={gridRef}
+      // Global touch handlers if joystick drag goes outside
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onMouseMove={joystickActive ? handleTouchMove : undefined}
+      onMouseUp={handleTouchEnd}
     >
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(255,255,255,0.03)_0%,rgba(0,0,0,0)_70%)] pointer-events-none" />
       
-      <div className="z-10 mb-8 flex flex-col items-center gap-2">
+      <div className="z-10 mb-4 sm:mb-8 flex flex-col items-center gap-2">
         <div className="opacity-50 text-xs tracking-[0.2em] uppercase">
           Defense Protocol Active
         </div>
@@ -289,7 +374,7 @@ export default function Home() {
       </div>
 
       <div 
-        className="grid gap-1 p-4 bg-zinc-900/50 rounded-xl border border-white/5 backdrop-blur-sm shadow-2xl relative"
+        className="grid gap-1 p-2 sm:p-4 bg-zinc-900/50 rounded-xl border border-white/5 backdrop-blur-sm shadow-2xl relative"
         style={{
           gridTemplateColumns: `repeat(${GRID_SIZE}, minmax(0, 1fr))`,
         }}
@@ -303,8 +388,11 @@ export default function Home() {
           return (
             <div 
               key={`cell-${i}`} 
-              className={`relative w-10 h-10 sm:w-12 sm:h-12 md:w-16 md:h-16 bg-zinc-900/80 rounded-sm border border-white/5 flex items-center justify-center overflow-hidden transition-colors ${enemy ? 'cursor-pointer hover:bg-white/10' : ''}`}
-              onClick={() => enemy && removeEnemy(enemy.id)}
+              className={`relative w-8 h-8 sm:w-12 sm:h-12 md:w-16 md:h-16 bg-zinc-900/80 rounded-sm border border-white/5 flex items-center justify-center overflow-hidden transition-colors ${enemy ? 'cursor-pointer hover:bg-white/10' : ''}`}
+              onPointerDown={(e) => {
+                 // Allow clicking enemies to work, but don't steal focus from joystick if active
+                 if (enemy) removeEnemy(enemy.id);
+              }}
               data-testid={`cell-${x}-${y}`}
             >
               {/* Player */}
@@ -315,7 +403,7 @@ export default function Home() {
                     transition={{ type: "spring", stiffness: 500, damping: 30 }}
                     className="text-white z-20"
                   >
-                    <Shield className="w-6 h-6 sm:w-8 sm:h-8 fill-current text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.8)]" />
+                    <Shield className="w-5 h-5 sm:w-8 sm:h-8 fill-current text-white drop-shadow-[0_0_8px_rgba(255,255,255,0.8)]" />
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -340,7 +428,7 @@ export default function Home() {
                     className="absolute inset-0 flex items-center justify-center z-10"
                     style={{ color: enemy.color }}
                   >
-                    <span className="text-xl sm:text-2xl font-bold glow-text select-none">
+                    <span className="text-lg sm:text-2xl font-bold glow-text select-none">
                       {enemy.symbol}
                     </span>
                     <div className="absolute inset-0 bg-current opacity-20 blur-lg" />
@@ -376,7 +464,7 @@ export default function Home() {
                 animate={{ scale: 1, y: 0 }}
                 className="text-center p-6 w-full max-w-sm"
               >
-                <div className="text-red-500 text-4xl mb-2 font-bold tracking-widest uppercase glow-text flex items-center justify-center gap-3">
+                <div className="text-red-500 text-3xl sm:text-4xl mb-2 font-bold tracking-widest uppercase glow-text flex items-center justify-center gap-3">
                   <Skull className="w-8 h-8" /> Terminated
                 </div>
                 
@@ -403,14 +491,26 @@ export default function Home() {
         </AnimatePresence>
       </div>
       
-      <div className="absolute bottom-8 flex flex-col items-center gap-2">
+      {/* Footer Info */}
+      <div className="absolute bottom-4 sm:bottom-8 flex flex-col items-center gap-2 pointer-events-none">
         <div className="text-[10px] text-white/30 font-mono flex gap-4">
-          <span>[WASD] MOVE</span>
-          <span>[CLICK] PURGE</span>
+          <span className="hidden sm:inline">[WASD] MOVE</span>
+          <span>[TOUCH] MOVE/PURGE</span>
         </div>
-        <div className="text-[10px] text-red-400/50 font-mono uppercase">
-          WARNING: Bio-replicators (☣) will SPLIT when purged
-        </div>
+      </div>
+
+      {/* Joystick Control (Visible on all devices for now, anchored bottom right) */}
+      <div 
+        className="fixed bottom-8 right-8 w-32 h-32 bg-white/5 rounded-full border border-white/10 backdrop-blur-sm shadow-xl z-50 touch-none flex items-center justify-center"
+        ref={joystickRef}
+        onTouchStart={handleTouchStart}
+        onMouseDown={handleTouchStart}
+      >
+         <motion.div 
+           className="w-12 h-12 bg-white/20 rounded-full border border-white/30 shadow-[0_0_15px_rgba(255,255,255,0.2)]"
+           animate={{ x: joystickPos.x, y: joystickPos.y }}
+           transition={{ type: "spring", stiffness: 500, damping: 30 }}
+         />
       </div>
     </div>
   );
